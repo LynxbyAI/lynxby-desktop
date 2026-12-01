@@ -8,16 +8,22 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use lynxby_client::markdown::{self, Block, Inline, Style};
 
+use crate::icons::icon;
 use crate::theme;
 
 /// The lynx mark, from the same geometry as `x-public.mark` on the web: head,
 /// inner face, ear tufts, two eyes and the nose, in a 100 × 100 box.
 pub fn mark(size: f32) -> Div {
+    mark_in(size, theme::brand_outline(), theme::brand_inner())
+}
+
+/// The mark on a surface that is not the page's, such as the brand colour.
+pub fn mark_in(size: f32, outline: Rgba, inner: Rgba) -> Div {
     div().flex_shrink_0().child(
         canvas(
             move |_bounds, _window, _cx| (),
             move |bounds, _state, window, _cx| {
-                for (path, colour) in lynx(bounds) {
+                for (path, colour) in lynx(bounds, outline, inner) {
                     window.paint_path(path, colour);
                 }
             },
@@ -27,7 +33,7 @@ pub fn mark(size: f32) -> Div {
 }
 
 /// The mark's shapes in paint order, in the colours the web gives them.
-fn lynx(bounds: Bounds<Pixels>) -> Vec<(Path<Pixels>, Rgba)> {
+fn lynx(bounds: Bounds<Pixels>, outline: Rgba, inner: Rgba) -> Vec<(Path<Pixels>, Rgba)> {
     let scale = f32::from(bounds.size.width) / 100.0;
     let at = move |x: f32, y: f32| {
         point(
@@ -73,23 +79,23 @@ fn lynx(bounds: Bounds<Pixels>) -> Vec<(Path<Pixels>, Rgba)> {
         }
     };
 
-    add(polygon(&at, &head), theme::brand_outline());
-    add(polygon(&at, &face), theme::brand_inner());
+    add(polygon(&at, &head), outline);
+    add(polygon(&at, &face), inner);
 
     for tuft in [
         [(22.9, 22.2), (26.8, 3.), (29.6, 23.3)],
         [(77.1, 22.2), (73.2, 3.), (70.4, 23.3)],
     ] {
-        add(polygon(&at, &tuft), theme::brand_outline());
+        add(polygon(&at, &tuft), outline);
     }
 
     for eye in [(37.5, 54.), (62.5, 54.)] {
-        add(disc(&at, eye.0, eye.1, 3.4), theme::brand_outline());
+        add(disc(&at, eye.0, eye.1, 3.4), outline);
     }
 
     add(
         polygon(&at, &[(46.2, 66.), (53.8, 66.), (50., 71.)]),
-        theme::brand_outline(),
+        outline,
     );
 
     layers
@@ -129,39 +135,48 @@ fn disc(
     polygon(at, &points)
 }
 
-pub fn wordmark() -> &'static str {
-    "Lynxby"
+/// The name in the display face. The caller sets its size.
+pub fn wordmark() -> Div {
+    div()
+        .font_family(theme::DISPLAY)
+        .font_weight(theme::SEMIBOLD)
+        .child("Lynxby")
 }
 
-/// Which organisation this window is acting in. The deployment's name for it,
-/// never a local one: white-label themes make it the tenant's brand.
-pub fn organisation(name: impl Into<SharedString>) -> Div {
+/// The shape the primary button and its disabled twin share.
+fn button(label: impl IntoElement) -> Div {
     div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_4()
+        .py_2()
+        .rounded_md()
         .text_sm()
-        .text_color(theme::text_muted())
-        .child(name.into())
+        .font_weight(theme::SEMIBOLD)
+        .child(label)
 }
 
 /// A primary action. The caller adds `.on_click()`.
 pub fn primary_button(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
-    div()
+    button(label)
         .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px_5()
-        .py_2()
-        .rounded_lg()
         .bg(theme::primary())
         .text_color(theme::primary_foreground())
-        .text_sm()
-        .font_weight(theme::SEMIBOLD)
         .cursor_pointer()
         .hover(|style| style.bg(theme::primary_hover()))
-        .child(label)
 }
 
-/// A secondary action on a dark surface.
+/// A primary action that cannot be taken right now. Its own element and not
+/// the primary button recoloured, whose hover would paint the brand colour
+/// under the muted label.
+pub fn disabled_button(label: impl IntoElement) -> Div {
+    button(label)
+        .bg(theme::surface_sunken())
+        .text_color(theme::text_subtle())
+}
+
+/// A secondary action.
 pub fn ghost_button(id: impl Into<ElementId>, label: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
@@ -172,18 +187,99 @@ pub fn ghost_button(id: impl Into<ElementId>, label: impl IntoElement) -> Statef
         .py_1()
         .rounded_md()
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::border_strong())
+        .bg(theme::surface_raised())
         .text_color(theme::text_muted())
         .text_xs()
-        .hover(|style| {
-            style
-                .border_color(theme::border_strong())
-                .text_color(theme::text())
-        })
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface_sunken()).text_color(theme::text()))
         .child(label)
 }
 
-/// The assistant's initial on an accent disc, so its replies are easy to spot.
+/// A button that is only an icon. The caller adds `.on_click()`.
+pub fn icon_button(id: impl Into<ElementId>, name: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface_sunken()))
+        .child(icon(name, 18., theme::text_muted()))
+}
+
+/// An on/off switch, drawn only: the row around it takes the click.
+pub fn switch(on: bool) -> Div {
+    div()
+        .flex_shrink_0()
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(2.))
+        .rounded_full()
+        .flex()
+        .when(on, |track| track.justify_end())
+        .bg(if on {
+            theme::primary()
+        } else {
+            theme::border_strong()
+        })
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(theme::primary_foreground()),
+        )
+}
+
+/// What was typed and the cursor, in the order they are read: the cursor
+/// comes before the placeholder while the field is empty, and after the text
+/// once there is any.
+pub fn typed(focused: bool, text: &str, placeholder: &str) -> Div {
+    typed_in(
+        focused,
+        text,
+        placeholder,
+        theme::text(),
+        theme::text_subtle(),
+    )
+}
+
+/// A field on a surface that is not the page's: `ink` for what was typed and
+/// the cursor, `faint` for the placeholder.
+pub fn typed_in(focused: bool, text: &str, placeholder: &str, ink: Rgba, faint: Rgba) -> Div {
+    let empty = text.trim().is_empty();
+    let body = div()
+        .min_h(px(22.))
+        .text_sm()
+        .line_height(px(22.))
+        .text_color(if empty { faint } else { ink })
+        .child(if empty {
+            placeholder.to_string()
+        } else {
+            text.to_string()
+        });
+
+    let caret = div().w(px(6.)).flex().justify_end().child(
+        div()
+            .w(px(2.))
+            .h(px(18.))
+            .rounded(px(1.))
+            .when(focused, |caret| caret.bg(ink)),
+    );
+
+    let row = div().flex_1().min_w_0().flex().items_center();
+
+    if empty {
+        row.child(caret).child(body)
+    } else {
+        row.child(body).child(caret)
+    }
+}
+
+/// The assistant's initial on a tile, so its rows and replies are easy to spot.
 pub fn avatar(name: &str, size: f32) -> Div {
     let initial = name
         .chars()
@@ -194,24 +290,24 @@ pub fn avatar(name: &str, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
-        .rounded_full()
+        .rounded(px(size * 0.2))
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme::accent_surface())
+        .bg(theme::surface_sunken())
         .border_1()
-        .border_color(theme::accent())
-        .text_color(theme::accent_foreground())
+        .border_color(theme::border())
+        .text_color(theme::link())
         .text_size(px(size * 0.45))
         .font_weight(theme::SEMIBOLD)
         .child(initial)
 }
 
-pub fn pill(label: impl Into<SharedString>, tint: Rgba) -> Div {
+pub fn tag(label: impl Into<SharedString>, tint: Rgba) -> Div {
     div()
         .px_2()
         .py_0p5()
-        .rounded_full()
+        .rounded(px(4.))
         .bg(theme::surface_sunken())
         .text_color(tint)
         .text_xs()
@@ -222,10 +318,19 @@ pub fn card() -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded_xl()
+        .rounded_lg()
         .bg(theme::surface_raised())
         .border_1()
         .border_color(theme::border())
+}
+
+/// A card's heading, in the display face.
+pub fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(theme::DISPLAY)
+        .font_weight(theme::SEMIBOLD)
+        .text_base()
+        .child(text.into())
 }
 
 pub fn label(text: impl Into<SharedString>) -> impl IntoElement {
@@ -240,7 +345,7 @@ pub fn error_box(message: impl Into<SharedString>) -> Div {
     div()
         .w_full()
         .p_3()
-        .rounded_lg()
+        .rounded_md()
         .bg(theme::danger_surface())
         .text_color(theme::danger())
         .text_sm()
@@ -251,10 +356,8 @@ pub fn info_box(message: impl Into<SharedString>) -> Div {
     div()
         .w_full()
         .p_3()
-        .rounded_lg()
+        .rounded_md()
         .bg(theme::surface_sunken())
-        .border_1()
-        .border_color(theme::border())
         .text_color(theme::text_subtle())
         .text_sm()
         .child(message.into())
@@ -380,10 +483,8 @@ pub fn markdown_view(source: &str) -> Div {
             }
             Block::Code(code) => div()
                 .p_3()
-                .rounded_lg()
-                .bg(theme::surface())
-                .border_1()
-                .border_color(theme::border())
+                .rounded_md()
+                .bg(theme::surface_sunken())
                 .font_family("monospace")
                 .text_xs()
                 .line_height(px(18.))
@@ -411,15 +512,15 @@ fn styled(text: Inline) -> StyledText {
                     ..HighlightStyle::default()
                 },
                 Style::Code => HighlightStyle {
-                    background_color: Some(theme::surface().into()),
+                    background_color: Some(theme::surface_sunken().into()),
                     color: Some(theme::accent_foreground().into()),
                     ..HighlightStyle::default()
                 },
                 Style::Link => HighlightStyle {
-                    color: Some(theme::primary().into()),
+                    color: Some(theme::link().into()),
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(theme::primary().into()),
+                        color: Some(theme::link().into()),
                         wavy: false,
                     }),
                     ..HighlightStyle::default()
@@ -448,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_mark_is_the_whole_animal_in_both_colours() {
-        let layers = lynx(boxed(100.));
+        let layers = lynx(boxed(100.), theme::brand_outline(), theme::brand_inner());
 
         // Head, face, two tufts, two eyes, nose.
         assert_eq!(layers.len(), 7);
@@ -459,7 +560,11 @@ mod tests {
     #[test]
     fn every_size_draws_every_shape() {
         for edge in [16., 28., 44., 280.] {
-            assert_eq!(lynx(boxed(edge)).len(), 7, "at {edge}px");
+            assert_eq!(
+                lynx(boxed(edge), theme::brand_outline(), theme::brand_inner()).len(),
+                7,
+                "at {edge}px"
+            );
         }
     }
 }

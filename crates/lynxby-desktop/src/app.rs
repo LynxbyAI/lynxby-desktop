@@ -326,6 +326,12 @@ pub struct LynxbyApp {
     composer: Composer,
     scroll: ScrollHandle,
     input: FocusHandle,
+    /// What the top bar's field holds: a filter over assistants, tools and
+    /// conversations. Nothing is asked of the deployment.
+    search: Composer,
+    search_input: FocusHandle,
+    /// The menu folded to icons.
+    menu_folded: bool,
     notice: Option<Notice>,
     working: bool,
     /// Set while the browser is expected back; the cancel button flips it.
@@ -354,6 +360,9 @@ impl LynxbyApp {
             composer: Composer::default(),
             scroll: ScrollHandle::new(),
             input: cx.focus_handle(),
+            search: Composer::default(),
+            search_input: cx.focus_handle(),
+            menu_folded: false,
             notice: None,
             working: false,
             sign_in_cancel: Arc::new(AtomicBool::new(false)),
@@ -411,24 +420,36 @@ impl LynxbyApp {
                 ..Assistant::default()
             },
         ];
-        self.tools = vec![
-            Tool {
-                name: "ask_lynxby".to_string(),
+        self.tools = ["ask_lynxby", "search_knowledge", "crm_lookup_account"]
+            .map(|name| Tool {
+                name: name.to_string(),
                 description: None,
-            },
-            Tool {
-                name: "search_knowledge".to_string(),
-                description: None,
-            },
-        ];
+            })
+            .to_vec();
 
-        self.conversations = vec![Conversation {
-            session_id: "6f1c9a4e6a4b4c8f9d2e0b7a5c3d1e2f".to_string(),
-            assistant_id: 1,
-            title: "What is the notice period in the supplier contract?".to_string(),
-            messages: 4,
-            last_activity: Some("2026-11-17T14:41:09+00:00".to_string()),
-        }];
+        self.conversations = [
+            (
+                1,
+                "What is the notice period in the supplier contract?",
+                4,
+                "17T14:41",
+            ),
+            (2, "A customer cannot reset their password", 6, "17T11:02"),
+            (
+                1,
+                "Summarise the changes in the framework terms",
+                2,
+                "14T16:27",
+            ),
+        ]
+        .map(|(assistant_id, title, messages, stamp)| Conversation {
+            session_id: format!("6f1c9a4e6a4b4c8f9d2e0b7a5c3d1e{messages}{assistant_id}"),
+            assistant_id,
+            title: title.to_string(),
+            messages,
+            last_activity: Some(format!("2026-11-{stamp}:09+00:00")),
+        })
+        .to_vec();
 
         if kind == "login" || kind == "login-waiting" {
             self.screen = Screen::Login;
@@ -569,6 +590,23 @@ impl LynxbyApp {
 
     pub fn input(&self) -> &FocusHandle {
         &self.input
+    }
+
+    pub fn search(&self) -> &Composer {
+        &self.search
+    }
+
+    pub fn search_input(&self) -> &FocusHandle {
+        &self.search_input
+    }
+
+    /// Whether `text` passes the top bar's filter.
+    pub fn matches(&self, text: &str) -> bool {
+        passes(self.search.text(), text)
+    }
+
+    pub fn menu_folded(&self) -> bool {
+        self.menu_folded
     }
 
     pub fn notice(&self) -> Option<&Notice> {
@@ -837,6 +875,7 @@ impl LynxbyApp {
         self.conversations.clear();
         self.chat = None;
         self.composer.clear();
+        self.search.clear();
         self.notice = notice;
         self.screen = Screen::Login;
     }
@@ -963,6 +1002,18 @@ impl LynxbyApp {
             *chat = Chat::new(chat.assistant.clone());
         }
         self.composer.clear();
+        cx.notify();
+    }
+
+    pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_folded = !self.menu_folded;
+        cx.notify();
+    }
+
+    /// shortcut: the choice lasts until the window closes, and the next start
+    /// follows the system again; store it once people ask for that.
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        theme::set_dark(!theme::is_dark());
         cx.notify();
     }
 
@@ -1257,6 +1308,29 @@ impl LynxbyApp {
         cx.notify();
     }
 
+    /// Typing in the top bar's filter; Escape empties it.
+    pub fn on_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+
+        if keystroke.modifiers.platform || keystroke.modifiers.control {
+            return;
+        }
+
+        match keystroke.key.as_str() {
+            "escape" => self.search.clear(),
+            "enter" | "tab" => {}
+            "backspace" => self.search.backspace(),
+            "space" => self.search.insert(" "),
+            _ => {
+                if let Some(character) = keystroke.key_char.as_deref() {
+                    self.search.insert(character);
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
     fn remember_user(&mut self, me: &Me) {
         let Some(session) = self.session.as_mut() else {
             return;
@@ -1276,8 +1350,7 @@ impl Render for LynxbyApp {
         let screen = match self.screen {
             Screen::Splash => screens::splash::render(self, cx),
             Screen::Login => screens::login::render(self, cx),
-            Screen::Assistants => screens::assistants::render(self, cx),
-            Screen::Chat => screens::chat::render(self, window, cx),
+            Screen::Assistants | Screen::Chat => screens::shell::render(self, window, cx),
         };
 
         div()
@@ -1327,6 +1400,12 @@ fn demo_form() -> lynxby_client::types::IntakeForm {
     }
 }
 
+/// Whether `text` holds what was typed in the filter, whatever the case.
+/// Everything passes an empty filter.
+fn passes(filter: &str, text: &str) -> bool {
+    text.to_lowercase().contains(&filter.trim().to_lowercase())
+}
+
 /// One round trip to the deployment, at sign-in and on every refresh.
 type Loaded = (Me, Vec<Assistant>, Vec<Tool>, Vec<Conversation>);
 
@@ -1361,7 +1440,7 @@ pub fn version_line() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{token_total, Chat, Notice, Turn};
+    use super::{passes, token_total, Chat, Notice, Turn};
     use lynxby_client::error::Error;
     use lynxby_client::intake::Answer;
     use lynxby_client::types::{
@@ -1647,6 +1726,14 @@ mod tests {
         assert_eq!(token_total(Some(1200), Some(171)), Some(1371));
         assert_eq!(token_total(Some(1200), None), Some(1200));
         assert_eq!(token_total(None, None), None);
+    }
+
+    #[test]
+    fn the_filter_ignores_case_and_passes_everything_when_empty() {
+        assert!(passes("", "Contracts"));
+        assert!(passes("  ", "Contracts"));
+        assert!(passes(" SUP ", "First-line support"));
+        assert!(!passes("payroll", "First-line support"));
     }
 
     #[test]

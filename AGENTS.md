@@ -36,5 +36,13 @@ Read `README.md` first: it has the commands and the shape of the flow.
 - `gpui` 0.2.2 needs `libc = "=0.2.174"`; a newer libc breaks its `xattr`
   dependency at build time. Remove the pin only after checking a newer GPUI.
 - Elements need an `.id()` before `.on_click()` and before `.overflow_y_scroll()`.
+- An element takes one `.hover()`; a second one panics in a debug build.
+- `.truncate()` clips but shows no ellipsis inside a flex row. Measure the text
+  yourself, as `fitted` in `screens/shell.rs` does.
+- `.overflow_hidden()` clips to the rectangle, not to rounded corners.
+- A child sized in percentages (`w_full`, `size_full`) of a flex-grown parent
+  comes out too narrow. Let it stretch or give it `flex_1()` instead.
+- An icon is named in `icons.rs` and drawn with `icon(name, size, colour)`; an
+  SVG takes no colour from its parent.
 - The key handler on the composer ignores platform/control chords so the window
   keeps its own shortcuts.

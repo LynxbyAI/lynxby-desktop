@@ -22,14 +22,14 @@ pub fn render(app: &mut LynxbyApp, cx: &mut Context<LynxbyApp>) -> Div {
     };
 
     let button = if working {
-        widgets::primary_button("sign-in", t("Continue in browser"))
+        widgets::disabled_button(t("Continue in browser"))
             .w_full()
-            .bg(theme::surface_sunken())
-            .text_color(theme::text_subtle())
+            .into_any_element()
     } else {
         widgets::primary_button("sign-in", t("Continue in browser"))
             .w_full()
             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.sign_in(cx)))
+            .into_any_element()
     };
 
     let cancel: AnyElement = if working {
@@ -49,19 +49,14 @@ pub fn render(app: &mut LynxbyApp, cx: &mut Context<LynxbyApp>) -> Div {
         .flex_col()
         .items_center()
         .gap_5()
-        .child(widgets::mark(44.))
+        .child(widgets::mark(56.))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(theme::SEMIBOLD)
-                        .child(widgets::wordmark()),
-                )
+                .child(widgets::wordmark().text_2xl())
                 .child(
                     div()
                         .text_sm()

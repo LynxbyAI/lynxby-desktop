@@ -5,12 +5,18 @@ use lynxby_client::types::ToolCall;
 
 use crate::app::{Chat, LynxbyApp, Turn};
 use crate::i18n::{t, tf};
+use crate::icons::icon;
 use crate::theme;
 use crate::widgets;
 
 /// How much of a tool's result the thread shows; the audit ledger has the rest.
 const RESULT_PREVIEW: usize = 600;
 
+/// How wide the thread and the box under it grow before they stop and centre.
+const COLUMN: f32 = 860.;
+
+/// The chat as a page of its own: its heading, the thread, and the box to
+/// type in.
 pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyApp>) -> Div {
     let Some(chat) = app.chat().cloned() else {
         return div();
@@ -32,9 +38,9 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
 
     let mut thread = div()
         .w_full()
-        .max_w(px(760.))
+        .max_w(px(COLUMN))
         .mx_auto()
-        .p_6()
+        .p_5()
         .flex()
         .flex_col()
         .gap_6();
@@ -88,7 +94,8 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
     };
 
     div()
-        .size_full()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .child(header(&chat.assistant.name, &model, &organisation, cx))
@@ -96,116 +103,113 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
             div()
                 .id("messages")
                 .flex_1()
+                .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
                 .track_scroll(app.scroll())
                 .child(thread),
         )
         .child(
-            div()
-                .w_full()
-                .border_t_1()
-                .border_color(theme::border())
-                .bg(theme::surface_raised())
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(760.))
-                        .mx_auto()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_end()
-                                .gap_3()
-                                .p_3()
-                                .rounded_xl()
-                                .border_1()
-                                .border_color(if focused && !locked {
-                                    theme::border_strong()
-                                } else {
-                                    theme::border()
-                                })
-                                .bg(theme::surface_sunken())
-                                .when(locked, |composer| composer.opacity(0.5))
-                                .id("composer")
-                                .track_focus(app.input())
-                                .on_key_down(cx.listener(
-                                    |this, event: &KeyDownEvent, _window, cx| {
-                                        this.on_key(event, cx)
-                                    },
-                                ))
-                                .cursor_text()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, _cx| {
-                                    window.focus(this.input());
-                                }))
-                                .child(composer_row(
+            div().flex_shrink_0().w_full().child(
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN))
+                    .mx_auto()
+                    .px_5()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_end()
+                            .gap_3()
+                            .py_2()
+                            .pl_4()
+                            .pr_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(if focused && !locked {
+                                theme::primary()
+                            } else {
+                                theme::border()
+                            })
+                            .bg(theme::surface_raised())
+                            .when(locked, |composer| composer.opacity(0.5))
+                            .id("composer")
+                            .track_focus(app.input())
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                                this.on_key(event, cx)
+                            }))
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, _cx| {
+                                window.focus(this.input());
+                            }))
+                            .child(
+                                widgets::typed(
                                     focused && !locked,
-                                    composer_empty,
-                                    composer_text,
-                                ))
-                                .child(send_button(
-                                    if chat.asking_text() {
-                                        t("Continue")
-                                    } else {
-                                        t("Send")
-                                    },
-                                    chat.streaming || composer_empty || locked,
-                                    cx,
-                                )),
-                        )
-                        .child(div().text_xs().text_color(theme::text_subtle()).child(hint)),
-                ),
+                                    &composer_text,
+                                    t("Ask this assistant…"),
+                                )
+                                .min_h(px(36.)),
+                            )
+                            .child(send_button(chat.streaming || composer_empty || locked, cx)),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .text_color(theme::text_subtle())
+                            .child(hint),
+                    ),
+            ),
         )
 }
 
 fn header(assistant: &str, model: &str, organisation: &str, cx: &mut Context<LynxbyApp>) -> Div {
+    // Which model answers, and which organisation the conversation is billed to.
+    let detail = if organisation.is_empty() {
+        model.to_string()
+    } else {
+        format!("{model}  ·  {organisation}")
+    };
+
     div()
+        .flex_shrink_0()
         .w_full()
-        .h(px(64.))
-        .px_6()
+        .px_5()
+        .py_3()
         .flex()
         .items_center()
-        .justify_between()
-        .bg(theme::surface_raised())
+        .gap_3()
         .border_b_1()
         .border_color(theme::border())
+        .child(widgets::avatar(assistant, 36.))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .gap_3()
-                .child(widgets::ghost_button("back", t("← Assistants")).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| this.back_to_assistants(cx)),
-                ))
-                .child(widgets::avatar(assistant, 32.))
+                .flex_col()
+                .child(widgets::title(assistant.to_string()))
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(theme::SEMIBOLD)
-                        .child(assistant.to_string()),
-                )
-                .child(widgets::pill(model.to_string(), theme::accent_foreground())),
+                        .text_xs()
+                        .text_color(theme::text_subtle())
+                        .child(detail),
+                ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .children((!organisation.is_empty()).then(|| {
-                    widgets::organisation(organisation.to_string())
-                        .text_xs()
-                        .into_any_element()
-                }))
-                .child(
-                    widgets::ghost_button("new-chat", t("New chat")).on_click(
-                        cx.listener(|this, _: &ClickEvent, _window, cx| this.new_chat(cx)),
-                    ),
-                ),
+            widgets::ghost_button("new-chat", t("New chat"))
+                .flex_shrink_0()
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.new_chat(cx))),
+        )
+        .child(
+            widgets::icon_button("chat-close", "close").on_click(
+                cx.listener(|this, _: &ClickEvent, _window, cx| this.back_to_assistants(cx)),
+            ),
         )
 }
 
@@ -224,17 +228,16 @@ fn author(name: &str) -> Div {
 
 fn assistant_bubble() -> Div {
     div()
-        .max_w(px(680.))
+        .max_w_full()
         .flex()
         .flex_col()
         .gap_3()
         .px_4()
         .py_3()
-        .rounded_xl()
-        .rounded_tl(px(4.))
+        .rounded_lg()
+        .bg(theme::surface_raised())
         .border_1()
         .border_color(theme::border())
-        .bg(theme::surface_raised())
 }
 
 fn user_bubble(id: impl Into<ElementId>, text: String) -> AnyElement {
@@ -255,11 +258,10 @@ fn user_bubble(id: impl Into<ElementId>, text: String) -> AnyElement {
             )
             .child(
                 div()
-                    .max_w(px(560.))
+                    .max_w(relative(0.86))
                     .px_4()
                     .py_3()
-                    .rounded_xl()
-                    .rounded_tr(px(4.))
+                    .rounded_lg()
                     .bg(theme::primary())
                     .text_color(theme::primary_foreground())
                     .text_sm()
@@ -270,70 +272,25 @@ fn user_bubble(id: impl Into<ElementId>, text: String) -> AnyElement {
     )
 }
 
-/// The text and the cursor, in the order they are read: the cursor comes before
-/// the placeholder while the box is empty, and after the text once there is any.
-fn composer_row(focused: bool, empty: bool, text: String) -> Div {
-    let body = div()
-        .min_h(px(22.))
-        .text_sm()
-        .line_height(px(22.))
-        .text_color(if empty {
-            theme::text_subtle()
-        } else {
-            theme::text()
-        })
-        .whitespace_normal()
-        .child(if empty {
-            t("Ask this assistant…").to_string()
-        } else {
-            text
-        });
-
-    let row = div().flex_1().flex().items_center();
-
-    if empty {
-        row.child(caret(focused)).child(body)
-    } else {
-        row.child(body).child(caret(focused))
-    }
-}
-
-/// The text cursor: right after the text, where the next character goes.
-fn caret(focused: bool) -> Div {
-    div()
-        .w(px(6.))
-        .flex()
-        .justify_end()
-        .child(div().w(px(2.)).h(px(18.)).rounded(px(1.)).bg(if focused {
-            theme::accent()
-        } else {
-            theme::surface_sunken()
-        }))
-}
-
-fn send_button(label: &'static str, disabled: bool, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
+fn send_button(disabled: bool, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
     let element = div()
         .id("send")
-        .h(px(36.))
-        .min_w(px(84.))
-        .px_4()
+        .flex_shrink_0()
+        .size(px(36.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_lg()
-        .text_sm()
-        .font_weight(theme::SEMIBOLD)
-        .child(label);
+        .rounded_md();
 
     let element = if disabled {
         element
-            .bg(theme::surface())
-            .text_color(theme::text_subtle())
+            .bg(theme::surface_sunken())
+            .child(icon("send", 18., theme::text_subtle()))
     } else {
         element
             .bg(theme::primary())
-            .text_color(theme::primary_foreground())
             .hover(|style| style.bg(theme::primary_hover()))
+            .child(icon("send", 18., theme::primary_foreground()))
     };
 
     element
@@ -417,7 +374,7 @@ fn turn_view(
         footer = footer.child(
             div()
                 .id(("share", index))
-                .text_color(theme::primary())
+                .text_color(theme::link())
                 .cursor_pointer()
                 .hover(|style| style.underline())
                 .child(t("Share"))
@@ -474,10 +431,12 @@ fn sources(turn: &Turn) -> Div {
         );
 
         let mut text = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(div().text_color(theme::primary()).child(document));
+            .child(div().text_color(theme::link()).child(document));
 
         if !citation.quote.is_empty() {
             text = text.child(
@@ -504,6 +463,7 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
     let toggle = div()
         .id(("tools", index))
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .text_xs()
@@ -517,7 +477,7 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
             tf("Show tool calls ({count})", &[("count", &count)])
         })
         .children(calls.iter().take(if open { 0 } else { 4 }).map(|call| {
-            widgets::pill(
+            widgets::tag(
                 call.name.clone(),
                 if call.ok {
                     theme::accent_foreground()
@@ -536,7 +496,7 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded_lg()
+        .rounded_md()
         .bg(theme::surface_sunken())
         .border_1()
         .border_color(if failed {
@@ -618,8 +578,8 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
                     row.child(
                         div()
                             .p_2()
-                            .rounded_md()
-                            .bg(theme::surface())
+                            .rounded(px(4.))
+                            .bg(theme::surface_raised())
                             .font_family("monospace")
                             .text_xs()
                             .line_height(px(16.))
@@ -780,28 +740,20 @@ fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<
 fn choice(id: impl Into<ElementId>, label: String, picked: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .px_3()
+        .px_4()
         .py_2()
-        .rounded_lg()
+        .rounded_md()
         .border_1()
         .border_color(if picked {
             theme::primary()
         } else {
-            theme::border_strong()
+            theme::border()
         })
-        .bg(theme::surface_sunken())
+        .bg(theme::surface_raised())
         .text_sm()
-        .text_color(if picked {
-            theme::primary()
-        } else {
-            theme::text()
-        })
+        .text_color(if picked { theme::link() } else { theme::text() })
         .cursor_pointer()
-        .hover(|style| {
-            style
-                .border_color(theme::primary())
-                .text_color(theme::primary())
-        })
+        .hover(|style| style.border_color(theme::primary()))
         .child(label)
 }
 
@@ -809,7 +761,7 @@ fn check(id: impl Into<ElementId>, label: String, ticked: bool) -> Stateful<Div>
     let box_ = div()
         .size(px(18.))
         .flex_shrink_0()
-        .rounded(px(5.))
+        .rounded(px(4.))
         .border_1()
         .flex()
         .items_center()
@@ -824,7 +776,6 @@ fn check(id: impl Into<ElementId>, label: String, ticked: bool) -> Stateful<Div>
             .child("✓")
     } else {
         box_.border_color(theme::border_strong())
-            .bg(theme::surface_sunken())
     };
 
     div()
@@ -832,15 +783,16 @@ fn check(id: impl Into<ElementId>, label: String, ticked: bool) -> Stateful<Div>
         .flex()
         .items_center()
         .gap_2()
-        .px_3()
+        .px_4()
         .py_2()
-        .rounded_lg()
+        .rounded_md()
         .border_1()
         .border_color(if ticked {
             theme::primary()
         } else {
             theme::border()
         })
+        .bg(theme::surface_raised())
         .text_sm()
         .cursor_pointer()
         .hover(|style| style.border_color(theme::primary()))

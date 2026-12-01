@@ -32,7 +32,7 @@ run:
 run-prod:
     cargo run -- --env prod
 
-# The assistant list with sample data, no deployment needed.
+# The home page with sample data, no deployment needed.
 demo:
     LYNXBY_DEMO=1 cargo run
 

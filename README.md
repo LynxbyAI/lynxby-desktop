@@ -5,7 +5,7 @@ client and nothing more: sign-in, assistants, chat, tools and usage all come fro
 deployment, and every restriction is enforced there.
 
 ```
-splash ──► sign-in (system browser) ──► assistants ──► chat
+splash ──► sign-in (system browser) ──► home ──► chat
 ```
 
 ## Download
@@ -90,13 +90,14 @@ same as in the browser.
 ## Work on the screens without a deployment
 
 ```sh
-LYNXBY_DEMO=1 cargo run               # assistant list with sample data
+LYNXBY_DEMO=1 cargo run               # the home page with sample data
 LYNXBY_DEMO=chat cargo run            # a finished conversation, tool calls folded
 LYNXBY_DEMO=chat-tools cargo run      # the same with the tool calls unfolded
 LYNXBY_DEMO=chat-streaming cargo run  # an answer still on its way
 LYNXBY_DEMO=intake cargo run          # an assistant's form, a typed question
 LYNXBY_DEMO=intake-choice cargo run   # the same form at a multiple-choice question
 LANG=nl_NL.UTF-8 LYNXBY_DEMO=1 cargo run  # in Dutch
+LYNXBY_THEME=dark LYNXBY_DEMO=1 cargo run # in the dark theme, or `light`
 ```
 
 Debug builds only; nothing is sent anywhere, and the flag does nothing in a
@@ -105,8 +106,10 @@ release build.
 The window speaks English or Dutch: the person's language from the deployment
 once signed in, the system's `LANG` before that. `LYNXBY_REDUCED_MOTION=1` turns
 the typing dots and fade-ins off where the GNOME setting is not available.
-Manrope ships in `crates/lynxby-desktop/assets/fonts` under the SIL Open Font
-License.
+The window starts in the system's light or dark theme and the menu's switch
+changes it until the window closes; `LYNXBY_THEME` picks one for a capture.
+Manrope and Outfit ship in `crates/lynxby-desktop/assets/fonts` under the SIL
+Open Font License. Outfit is the web's own file, set to its semibold weight.
 
 ## Build and release
 
@@ -152,7 +155,7 @@ whole message stream against a mock deployment.
 
 ```
 crates/lynxby-client   protocol: config, PKCE, OAuth, API, SSE, token store
-crates/lynxby-desktop  the window: app state, screens, theme, widgets
+crates/lynxby-desktop  the window: app state, screens, theme, icons, widgets
 ```
 
 `crates/lynxby-desktop/src/app.rs` owns the state machine and every transition.

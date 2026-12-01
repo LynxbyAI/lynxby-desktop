@@ -15,12 +15,7 @@ pub fn render(app: &LynxbyApp, _cx: &mut Context<LynxbyApp>) -> Div {
         .justify_center()
         .gap_6()
         .child(widgets::mark(96.))
-        .child(
-            div()
-                .text_3xl()
-                .font_weight(theme::SEMIBOLD)
-                .child(widgets::wordmark()),
-        )
+        .child(widgets::wordmark().text_3xl())
         .child(
             div()
                 .text_sm()
