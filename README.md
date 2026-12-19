@@ -4,20 +4,37 @@ The Lynxby application for the desktop, built with [GPUI](https://gpui.rs/). It 
 client and nothing more: sign-in, assistants, chat, tools and usage all come from a
 deployment, and every restriction is enforced there.
 
-```
-splash ──► sign-in (system browser) ──► home ──► chat
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png">
+  <img src="docs/screenshots/chat.png" alt="Home beside a Contracts conversation with a cited answer and a draft reply.">
+</picture>
 
 ## Blade workspace
 
-Open an assistant or a recent conversation to add a pane on the right. Select
-its tab to return to it. Selecting an assistant again focuses its most recently
+Sign in through your browser to reach Home. Open an assistant or a recent
+conversation to add a pane on the right. Select its tab to return to it.
+Selecting an assistant again focuses its most recently
 opened pane. **New chat** opens another pane for the same assistant.
 
 Wide windows show adjacent panes. In a narrow window, use the tabs to switch.
 Home keeps your search and each chat keeps its draft, form and scroll position
 while you work in another pane. Closing a pane with unfinished work prompts
 for confirmation. Signing out or quitting clears the workspace.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/blades-dark.png">
+  <img src="docs/screenshots/blades.png" alt="Contracts and Support open side by side, with a tab for each conversation.">
+</picture>
+
+<details>
+<summary>View Home with assistants, recent conversations and available tools</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
+  <img src="docs/screenshots/home.png" alt="Home showing three assistants, recent conversations and tools for the demo account.">
+</picture>
+
+</details>
 
 ## Download
 
