@@ -12,7 +12,7 @@ use crate::theme;
 use crate::widgets;
 
 /// `compact` is the page in a narrow window: its figures go two to a row.
-pub fn render(app: &mut LynxbyApp, compact: bool, cx: &mut Context<LynxbyApp>) -> Div {
+pub fn render(app: &LynxbyApp, compact: bool, cx: &mut Context<LynxbyApp>) -> Div {
     let notice = match app.notice() {
         Some(Notice::Error(message)) => Some(widgets::error_box(message.clone())),
         Some(Notice::Info(message)) => Some(widgets::info_box(message.clone())),
@@ -22,6 +22,7 @@ pub fn render(app: &mut LynxbyApp, compact: bool, cx: &mut Context<LynxbyApp>) -
     div().flex_1().min_w_0().h_full().child(
         div()
             .id("home-scroll")
+            .track_scroll(&app.home_scroll)
             .size_full()
             .overflow_y_scroll()
             .child(

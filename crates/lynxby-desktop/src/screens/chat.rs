@@ -17,11 +17,42 @@ const COLUMN: f32 = 860.;
 
 /// The chat as a page of its own: its heading, the thread, and the box to
 /// type in.
-pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyApp>) -> Div {
-    let Some(chat) = app.chat().cloned() else {
-        return div();
-    };
-
+pub fn render(id: usize, app: &LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyApp>) -> Div {
+    let blade = &app.blades[&id];
+    let chat = &blade.chat;
+    if blade.confirming {
+        return div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(widgets::title(chat.assistant.name.clone()))
+            .child(t("Close this chat and discard unfinished work?"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        widgets::ghost_button("keep", t("Keep open")).on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                if let Some(blade) = this.blades.get_mut(&id) {
+                                    blade.confirming = false;
+                                }
+                                this.focus_blade(id, window, cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        widgets::primary_button("discard", t("Close chat")).on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.close_blade(id, true, window, cx)
+                            },
+                        )),
+                    ),
+            );
+    }
     let model = chat
         .assistant
         .model
@@ -31,9 +62,9 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
         .me()
         .map(|me| me.organisation_name())
         .unwrap_or_default();
-    let focused = app.input().is_focused(window);
-    let composer_empty = app.composer().is_empty();
-    let composer_text = app.composer().text().to_string();
+    let focused = blade.input.is_focused(window);
+    let composer_empty = blade.composer.is_empty();
+    let composer_text = blade.composer.text().to_string();
     let locked = chat.asking() && !chat.asking_text();
 
     let mut thread = div()
@@ -46,12 +77,12 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
         .gap_6();
 
     if let Some(run) = &chat.intake {
-        thread = thread.children(intake_log(&chat, run, cx));
+        thread = thread.children(intake_log(id, chat, run, cx));
     }
 
     for (index, turn) in chat.turns.iter().enumerate() {
         let last = index + 1 == chat.turns.len();
-        thread = thread.child(turn_view(&chat, index, turn, last && chat.streaming, cx));
+        thread = thread.child(turn_view(id, chat, index, turn, last && chat.streaming, cx));
     }
 
     thread = thread
@@ -98,7 +129,7 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
         .min_w_0()
         .flex()
         .flex_col()
-        .child(header(&chat.assistant.name, &model, &organisation, cx))
+        .child(header(id, &chat.assistant.name, &model, &organisation, cx))
         .child(
             div()
                 .id("messages")
@@ -106,7 +137,7 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
-                .track_scroll(app.scroll())
+                .track_scroll(&blade.scroll)
                 .child(thread),
         )
         .child(
@@ -139,13 +170,15 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
                             .bg(theme::surface_raised())
                             .when(locked, |composer| composer.opacity(0.5))
                             .id("composer")
-                            .track_focus(app.input())
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                                this.on_key(event, cx)
-                            }))
+                            .track_focus(&blade.input)
+                            .on_key_down(cx.listener(
+                                move |this, event: &KeyDownEvent, _window, cx| {
+                                    this.on_key(id, event, cx)
+                                },
+                            ))
                             .cursor_text()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, _cx| {
-                                window.focus(this.input());
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, _cx| {
+                                this.focus_blade(id, window, _cx);
                             }))
                             .child(
                                 widgets::typed(
@@ -155,7 +188,11 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
                                 )
                                 .min_h(px(36.)),
                             )
-                            .child(send_button(chat.streaming || composer_empty || locked, cx)),
+                            .child(send_button(
+                                id,
+                                chat.loading || chat.streaming || composer_empty || locked,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -168,7 +205,13 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
         )
 }
 
-fn header(assistant: &str, model: &str, organisation: &str, cx: &mut Context<LynxbyApp>) -> Div {
+fn header(
+    id: usize,
+    assistant: &str,
+    model: &str,
+    organisation: &str,
+    cx: &mut Context<LynxbyApp>,
+) -> Div {
     // Which model answers, and which organisation the conversation is billed to.
     let detail = if organisation.is_empty() {
         model.to_string()
@@ -204,12 +247,14 @@ fn header(assistant: &str, model: &str, organisation: &str, cx: &mut Context<Lyn
         .child(
             widgets::ghost_button("new-chat", t("New chat"))
                 .flex_shrink_0()
-                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.new_chat(cx))),
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.new_chat(id, window, cx)
+                })),
         )
         .child(
-            widgets::icon_button("chat-close", "close").on_click(
-                cx.listener(|this, _: &ClickEvent, _window, cx| this.back_to_assistants(cx)),
-            ),
+            widgets::icon_button("chat-close", "close").on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| this.close_blade(id, false, window, cx),
+            )),
         )
 }
 
@@ -272,7 +317,7 @@ fn user_bubble(id: impl Into<ElementId>, text: String) -> AnyElement {
     )
 }
 
-fn send_button(disabled: bool, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
+fn send_button(id: usize, disabled: bool, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
     let element = div()
         .id("send")
         .flex_shrink_0()
@@ -295,13 +340,14 @@ fn send_button(disabled: bool, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
 
     element
         .cursor_pointer()
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.send(cx);
-            window.focus(this.input());
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.send(id, cx);
+            this.focus_blade(id, window, cx);
         }))
 }
 
 fn turn_view(
+    id: usize,
     chat: &Chat,
     index: usize,
     turn: &Turn,
@@ -312,6 +358,7 @@ fn turn_view(
 
     if !turn.tools.is_empty() {
         bubble = bubble.child(tools_view(
+            id,
             index,
             &turn.tools,
             chat.tools_open.contains(&index),
@@ -379,7 +426,7 @@ fn turn_view(
                 .hover(|style| style.underline())
                 .child(t("Share"))
                 .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _window, cx| this.share(index, cx)),
+                    cx.listener(move |this, _: &ClickEvent, _window, cx| this.share(id, index, cx)),
                 ),
         );
     }
@@ -456,7 +503,13 @@ fn sources(turn: &Turn) -> Div {
 
 /// The tools an answer used: folded to one line, unfolded to each call with
 /// its arguments, how it went, and the start of what it returned.
-fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<LynxbyApp>) -> Div {
+fn tools_view(
+    id: usize,
+    index: usize,
+    calls: &[ToolCall],
+    open: bool,
+    cx: &mut Context<LynxbyApp>,
+) -> Div {
     let count = calls.len().to_string();
     let failed = calls.iter().any(|call| !call.ok);
 
@@ -488,7 +541,7 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
             .into_any_element()
         }))
         .on_click(
-            cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_tools(index, cx)),
+            cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_tools(id, index, cx)),
         );
 
     let mut block = div()
@@ -596,7 +649,12 @@ fn tools_view(index: usize, calls: &[ToolCall], open: bool, cx: &mut Context<Lyn
 
 /// The form so far: each question with the answer given, then the one being
 /// asked. Answered questions stay in the thread above the conversation.
-fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<AnyElement> {
+fn intake_log(
+    id: usize,
+    chat: &Chat,
+    run: &IntakeRun,
+    cx: &mut Context<LynxbyApp>,
+) -> Vec<AnyElement> {
     let mut rows = Vec::new();
 
     for (index, (field, answer)) in run.answered().into_iter().enumerate() {
@@ -646,7 +704,7 @@ fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<
                     choices = choices.child(
                         choice(("intake-choice", option_index), option.clone(), picked).on_click(
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.intake_choose(value.clone(), cx)
+                                this.intake_choose(id, value.clone(), cx)
                             }),
                         ),
                     );
@@ -661,21 +719,23 @@ fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<
                     choices = choices.child(
                         check(("intake-check", option_index), option.clone(), ticked).on_click(
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.intake_toggle(value.clone(), cx)
+                                this.intake_toggle(id, value.clone(), cx)
                             }),
                         ),
                     );
                 }
                 bubble = bubble.child(choices);
-                actions = actions.child(continue_button(cx));
+                actions = actions.child(continue_button(id, cx));
             }
             "consent" => {
                 bubble = bubble.child(
                     check("intake-agree", t("I agree").to_string(), chat.agreed).on_click(
-                        cx.listener(|this, _: &ClickEvent, _window, cx| this.intake_agree(cx)),
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.intake_agree(id, cx)
+                        }),
                     ),
                 );
-                actions = actions.child(continue_button(cx));
+                actions = actions.child(continue_button(id, cx));
             }
             _ => {
                 bubble = bubble.child(
@@ -697,17 +757,15 @@ fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<
         }
 
         if run.can_go_back() {
-            actions =
-                actions.child(widgets::ghost_button("intake-back", t("Back")).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| this.intake_back(cx)),
-                ));
+            actions = actions.child(widgets::ghost_button("intake-back", t("Back")).on_click(
+                cx.listener(move |this, _: &ClickEvent, _window, cx| this.intake_back(id, cx)),
+            ));
         }
 
         if !field.required {
-            actions =
-                actions.child(widgets::ghost_button("intake-skip", t("Skip")).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| this.intake_skip(cx)),
-                ));
+            actions = actions.child(widgets::ghost_button("intake-skip", t("Skip")).on_click(
+                cx.listener(move |this, _: &ClickEvent, _window, cx| this.intake_skip(id, cx)),
+            ));
         }
 
         rows.push(widgets::fade_in(
@@ -728,7 +786,7 @@ fn intake_log(chat: &Chat, run: &IntakeRun, cx: &mut Context<LynxbyApp>) -> Vec<
                 .gap_3()
                 .child(widgets::info_box(t("Form done. Now ask your question.")))
                 .child(widgets::ghost_button("intake-back", t("Back")).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| this.intake_back(cx)),
+                    cx.listener(move |this, _: &ClickEvent, _window, cx| this.intake_back(id, cx)),
                 ))
                 .into_any_element(),
         );
@@ -800,12 +858,14 @@ fn check(id: impl Into<ElementId>, label: String, ticked: bool) -> Stateful<Div>
         .child(label)
 }
 
-fn continue_button(cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
+fn continue_button(id: usize, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
     widgets::primary_button("intake-continue", t("Continue"))
         .px_3()
         .py_1()
         .text_xs()
-        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.intake_continue(cx)))
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _window, cx| this.intake_continue(id, cx)),
+        )
 }
 
 fn answer_text(answer: &Answer) -> String {

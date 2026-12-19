@@ -8,6 +8,17 @@ deployment, and every restriction is enforced there.
 splash ──► sign-in (system browser) ──► home ──► chat
 ```
 
+## Blade workspace
+
+Open an assistant or a recent conversation to add a pane on the right. Select
+its tab to return to it. Selecting an assistant again focuses its most recently
+opened pane. **New chat** opens another pane for the same assistant.
+
+Wide windows show adjacent panes. In a narrow window, use the tabs to switch.
+Home keeps your search and each chat keeps its draft, form and scroll position
+while you work in another pane. Closing a pane with unfinished work prompts
+for confirmation. Signing out or quitting clears the workspace.
+
 ## Download
 
 Builds for Linux, Windows and macOS are attached to every release:
@@ -91,6 +102,7 @@ same as in the browser.
 
 ```sh
 LYNXBY_DEMO=1 cargo run               # the home page with sample data
+LYNXBY_DEMO=blades cargo run          # two chats side by side at the default width
 LYNXBY_DEMO=chat cargo run            # a finished conversation, tool calls folded
 LYNXBY_DEMO=chat-tools cargo run      # the same with the tool calls unfolded
 LYNXBY_DEMO=chat-streaming cargo run  # an answer still on its way

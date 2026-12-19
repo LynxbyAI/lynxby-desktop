@@ -1,5 +1,5 @@
 //! The frame every signed-in screen sits in, laid out as the web console is:
-//! the brand's bar across the top, the menu down the side, and one page
+//! the brand's bar across the top, the menu down the side, and a row of panes
 //! beside it under a line that says where you are.
 
 use gpui::prelude::FluentBuilder;
@@ -25,13 +25,41 @@ const HOME_WIDE: f32 = 800.;
 pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyApp>) -> Div {
     let width = f32::from(window.viewport_size().width);
     let folded = app.menu_folded();
-    let compact = width - if folded { MENU_FOLDED } else { MENU } < HOME_WIDE;
-
-    let page = if app.chat().is_some() {
-        chat::render(app, window, cx)
-    } else {
-        assistants::render(app, compact, cx)
+    let available = width - if folded { MENU_FOLDED } else { MENU };
+    let active = app.blades.range(..=app.active).count();
+    let range = visible_panes(available, app.blades.len() + 1, active, app.first_visible);
+    app.first_visible = range.start;
+    let pane = available / range.len() as f32;
+    let frame = |id: usize| {
+        div()
+            .id(("blade", id))
+            .w(px(pane))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .overflow_hidden()
+            .border_r_1()
+            .border_color(theme::border())
     };
+    let mut page = div()
+        .id("workspace")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .overflow_hidden();
+    for id in std::iter::once(0)
+        .chain(app.blades.keys().copied())
+        .skip(range.start)
+        .take(range.len())
+    {
+        let content = if id == 0 {
+            assistants::render(app, pane < HOME_WIDE, cx)
+        } else {
+            chat::render(id, app, window, cx)
+        };
+        page = page.child(frame(id).child(content));
+    }
 
     div()
         .size_full()
@@ -51,7 +79,7 @@ pub fn render(app: &mut LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyA
                         .flex()
                         .flex_col()
                         .child(trail(app, cx))
-                        .child(div().flex_1().min_h_0().flex().child(page)),
+                        .child(page),
                 ),
         )
 }
@@ -232,46 +260,85 @@ fn bar(app: &LynxbyApp, window: &mut Window, cx: &mut Context<LynxbyApp>) -> Div
         )
 }
 
-/// Where this page is, under the bar: home, or the assistant that is open.
-fn trail(app: &LynxbyApp, cx: &mut Context<LynxbyApp>) -> Div {
-    let step = || icon("chevron", 12., theme::text_subtle());
-    let here = |name: String| {
-        div()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::text())
-            .child(name)
-    };
+/// Keep the composer usable at the minimum window width.
+fn visible_panes(
+    available: f32,
+    count: usize,
+    active: usize,
+    first: usize,
+) -> std::ops::Range<usize> {
+    let visible = ((available / 520.).floor() as usize).clamp(1, count);
+    let start = first.clamp(
+        (active + 1).saturating_sub(visible),
+        active.min(count - visible),
+    );
+    start..start + visible
+}
 
-    let trail = div()
+fn trail(app: &LynxbyApp, cx: &mut Context<LynxbyApp>) -> Stateful<Div> {
+    let mut strip = div()
+        .id("blade-tabs")
+        .track_scroll(&app.tabs)
+        .overflow_x_scroll()
         .flex_shrink_0()
-        .h(px(36.))
-        .px_5()
+        .h(px(40.))
         .flex()
-        .items_center()
-        .gap_2()
-        .bg(theme::surface_raised())
+        .bg(theme::surface_sunken())
         .border_b_1()
         .border_color(theme::border())
-        .text_sm()
-        .text_color(theme::text_subtle())
-        .child(
+        .text_sm();
+    for id in std::iter::once(0).chain(app.blades.keys().copied()) {
+        let active = id == app.active;
+        let ink = if active {
+            theme::link()
+        } else {
+            theme::text_muted()
+        };
+        let title = match app.blades.get(&id) {
+            None => t("Home").to_string(),
+            Some(b) => format!("{}  ·  {}", b.chat.assistant.name, id),
+        };
+        strip = strip.child(
             div()
-                .id("trail-home")
-                .cursor_pointer()
-                .child(icon("home", 16., theme::text_subtle()))
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| this.back_to_assistants(cx)),
-                ),
-        )
-        .child(step());
-
-    match app.chat() {
-        Some(chat) => trail
-            .child(t("Assistants"))
-            .child(step())
-            .child(here(chat.assistant.name.clone())),
-        None => trail.child(here(t("Home").to_string())),
+                .id(("tab", id))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .border_b_2()
+                .border_color(if active {
+                    theme::primary()
+                } else {
+                    theme::border()
+                })
+                .when(active, |d| d.bg(theme::surface_raised()))
+                .hover(|d| d.bg(theme::surface_raised()))
+                .child(
+                    div()
+                        .id("select")
+                        .cursor_pointer()
+                        .h_full()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(ink)
+                        .font_weight(theme::SEMIBOLD)
+                        .when(id == 0, |d| d.child(icon("home", 16., ink)))
+                        .child(fitted(title, 180., 14., theme::SEMIBOLD, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.focus_blade(id, window, cx)
+                        })),
+                )
+                .when(id != 0, |d| {
+                    d.child(widgets::icon_button("close", "close").on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.close_blade(id, false, window, cx)
+                        },
+                    )))
+                }),
+        );
     }
+    strip
 }
 
 /// One line of the menu: what leads it, then its name unless the menu is folded.
@@ -431,7 +498,9 @@ fn menu(app: &LynxbyApp, folded: bool, cx: &mut Context<LynxbyApp>) -> Div {
                 t("Home"),
                 cx,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.back_to_assistants(cx))),
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.focus_blade(0, window, cx)),
+            ),
         )
         .child(group(folded, t("Assistants"), assistants.len()));
 
@@ -545,4 +614,18 @@ fn menu(app: &LynxbyApp, folded: bool, cx: &mut Context<LynxbyApp>) -> Div {
                     ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_panes;
+    #[test]
+    fn panes_follow_selection_without_moving_an_already_visible_chat() {
+        assert_eq!(visible_panes(620., 3, 2, 0), 2..3);
+        assert_eq!(visible_panes(1064., 3, 2, 0), 1..3);
+        assert_eq!(visible_panes(1064., 3, 1, 1), 1..3);
+        assert_eq!(visible_panes(1064., 3, 0, 1), 0..2);
+        assert_eq!(visible_panes(1064., 2, 1, 2), 0..2);
+        assert_eq!(visible_panes(1700., 3, 2, 2), 0..3);
+    }
 }

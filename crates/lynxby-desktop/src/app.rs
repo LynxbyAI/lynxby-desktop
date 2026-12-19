@@ -313,6 +313,28 @@ enum StreamItem {
     Finished(Result<Reply, Error>),
 }
 
+pub struct Blade {
+    pub chat: Chat,
+    pub composer: Composer,
+    pub scroll: ScrollHandle,
+    pub input: FocusHandle,
+    pub confirming: bool,
+}
+
+impl Chat {
+    fn needs_confirmation(&self, composer: &Composer) -> bool {
+        !composer.is_empty()
+            || self.streaming
+            || (!self.intake_sent
+                && (self.agreed
+                    || !self.selection.is_empty()
+                    || self
+                        .intake
+                        .as_ref()
+                        .is_some_and(|run| !run.answered().is_empty())))
+    }
+}
+
 pub struct LynxbyApp {
     config: Config,
     store: Store,
@@ -322,10 +344,14 @@ pub struct LynxbyApp {
     assistants: Vec<Assistant>,
     tools: Vec<Tool>,
     conversations: Vec<Conversation>,
-    chat: Option<Chat>,
-    composer: Composer,
-    scroll: ScrollHandle,
-    input: FocusHandle,
+    // A session can be closed and reopened while its old requests are in flight.
+    // Allocate a fresh key for every opening, even across sign-outs.
+    pub blades: std::collections::BTreeMap<usize, Blade>,
+    next_id: usize,
+    pub active: usize,
+    pub tabs: ScrollHandle,
+    pub home_scroll: ScrollHandle,
+    pub first_visible: usize,
     /// What the top bar's field holds: a filter over assistants, tools and
     /// conversations. Nothing is asked of the deployment.
     search: Composer,
@@ -356,10 +382,12 @@ impl LynxbyApp {
             assistants: Vec::new(),
             tools: Vec::new(),
             conversations: Vec::new(),
-            chat: None,
-            composer: Composer::default(),
-            scroll: ScrollHandle::new(),
-            input: cx.focus_handle(),
+            blades: Default::default(),
+            next_id: 1,
+            active: 0,
+            tabs: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            first_visible: 0,
             search: Composer::default(),
             search_input: cx.focus_handle(),
             menu_folded: false,
@@ -373,7 +401,7 @@ impl LynxbyApp {
 
         #[cfg(debug_assertions)]
         if let Ok(kind) = std::env::var("LYNXBY_DEMO") {
-            app.seed_demo(&kind);
+            app.seed_demo(&kind, cx);
             return app;
         }
 
@@ -383,7 +411,7 @@ impl LynxbyApp {
 
     /// Sample data for working on the screens without a deployment.
     #[cfg(debug_assertions)]
-    fn seed_demo(&mut self, kind: &str) {
+    fn seed_demo(&mut self, kind: &str, cx: &mut Context<Self>) {
         self.demo = true;
         self.me = Some(Me {
             user_id: 1,
@@ -467,7 +495,15 @@ impl LynxbyApp {
 
         self.screen = Screen::Assistants;
 
-        if ["chat", "chat-empty", "chat-streaming", "chat-tools"].contains(&kind) {
+        if [
+            "chat",
+            "chat-empty",
+            "chat-streaming",
+            "chat-tools",
+            "blades",
+        ]
+        .contains(&kind)
+        {
             let mut chat = Chat::new(self.assistants[0].clone());
             chat.begin("What is the notice period in the supplier contract?".to_string());
             chat.apply(StreamEvent::Start {
@@ -527,10 +563,12 @@ impl LynxbyApp {
                 });
             }
 
-            self.chat = Some(chat);
-            self.screen = Screen::Chat;
+            self.push(chat, cx);
         }
 
+        if kind == "blades" {
+            self.push(Chat::new(self.assistants[1].clone()), cx);
+        }
         if kind == "intake" || kind == "intake-choice" {
             let mut chat = Chat::new(self.assistants[2].clone());
             chat.answer_intake(Answer::Text("Ada Lovelace".to_string()));
@@ -541,19 +579,22 @@ impl LynxbyApp {
                 chat.toggle_choice("Phone");
             }
 
-            self.chat = Some(chat);
-            self.screen = Screen::Chat;
-            self.composer
-                .insert(if kind == "intake" { "ada@exa" } else { "" });
-            self.scroll.scroll_to_bottom();
-            return;
+            self.push(chat, cx);
+            if kind == "intake" {
+                self.blades
+                    .get_mut(&self.active)
+                    .unwrap()
+                    .composer
+                    .insert("ada@exa");
+            }
         }
 
-        if kind != "chat-empty" {
-            self.composer.insert("Thank you.");
+        if let Some(blade) = self.blades.get_mut(&self.active) {
+            if kind.starts_with("chat") && kind != "chat-empty" {
+                blade.composer.insert("Thank you.");
+            }
+            blade.scroll.scroll_to_bottom();
         }
-
-        self.scroll.scroll_to_bottom();
     }
 
     pub fn config(&self) -> &Config {
@@ -577,19 +618,82 @@ impl LynxbyApp {
     }
 
     pub fn chat(&self) -> Option<&Chat> {
-        self.chat.as_ref()
+        self.blades.get(&self.active).map(|blade| &blade.chat)
     }
 
-    pub fn composer(&self) -> &Composer {
-        &self.composer
+    fn push(&mut self, chat: Chat, cx: &mut Context<Self>) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.blades.insert(
+            id,
+            Blade {
+                chat,
+                composer: Default::default(),
+                scroll: ScrollHandle::new(),
+                input: cx.focus_handle(),
+                confirming: false,
+            },
+        );
+        self.select(id);
+        id
     }
 
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
+    fn reveal(&self) {
+        let index = self.blades.range(..=self.active).count();
+        self.tabs.scroll_to_item(index);
     }
 
-    pub fn input(&self) -> &FocusHandle {
-        &self.input
+    fn select(&mut self, id: usize) {
+        self.active = id;
+        self.screen = if id == 0 {
+            Screen::Assistants
+        } else {
+            Screen::Chat
+        };
+        self.reveal();
+    }
+
+    pub fn focus_blade(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(blade) = self.blades.get(&id) {
+            window.focus(&blade.input);
+        } else if id == 0 {
+            window.blur();
+        } else {
+            return;
+        }
+        self.select(id);
+        cx.notify();
+    }
+
+    pub fn close_blade(
+        &mut self,
+        id: usize,
+        discard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(blade) = self.blades.get_mut(&id) else {
+            return;
+        };
+        if !discard && blade.chat.needs_confirmation(&blade.composer) {
+            blade.confirming = true;
+            self.focus_blade(id, window, cx);
+            return;
+        }
+        self.blades.remove(&id);
+        if self.active == id {
+            let previous = self
+                .blades
+                .range(..id)
+                .next_back()
+                .map(|(&key, _)| key)
+                .or_else(|| self.blades.keys().next().copied())
+                .unwrap_or(0);
+            self.focus_blade(previous, window, cx);
+        } else {
+            self.reveal();
+            cx.notify();
+        }
     }
 
     pub fn search(&self) -> &Composer {
@@ -873,8 +977,9 @@ impl LynxbyApp {
         self.assistants.clear();
         self.tools.clear();
         self.conversations.clear();
-        self.chat = None;
-        self.composer.clear();
+        self.blades.clear();
+        self.active = 0;
+        self.home_scroll = ScrollHandle::new();
         self.search.clear();
         self.notice = notice;
         self.screen = Screen::Login;
@@ -886,12 +991,15 @@ impl LynxbyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.chat = Some(Chat::new(assistant));
-        self.composer.clear();
+        let existing = self
+            .blades
+            .iter()
+            .rev()
+            .find(|(_, b)| b.chat.assistant.id == assistant.id)
+            .map(|(&id, _)| id);
+        let id = existing.unwrap_or_else(|| self.push(Chat::new(assistant), cx));
         self.notice = None;
-        self.screen = Screen::Chat;
-        window.focus(&self.input);
-        cx.notify();
+        self.focus_blade(id, window, cx);
     }
 
     /// Picks a conversation up where it was left. The assistant has to be one
@@ -917,6 +1025,14 @@ impl LynxbyApp {
             return;
         };
 
+        if let Some((&id, _)) = self
+            .blades
+            .iter()
+            .find(|(_, b)| b.chat.session_id == conversation.session_id)
+        {
+            self.focus_blade(id, window, cx);
+            return;
+        }
         // Only a real deployment has turns to fetch; the sample screens do not.
         let fetching = self.session.is_some() && !self.demo;
 
@@ -925,18 +1041,16 @@ impl LynxbyApp {
         // The form belongs to a new conversation; this one already started.
         chat.intake = None;
         chat.loading = fetching;
-        self.chat = Some(chat);
+        let id = self.push(chat, cx);
         self.notice = None;
-        self.screen = Screen::Chat;
-        window.focus(&self.input);
-        cx.notify();
+        self.focus_blade(id, window, cx);
 
         if fetching {
-            self.load_conversation(conversation.session_id, cx);
+            self.load_conversation(id, conversation.session_id, cx);
         }
     }
 
-    fn load_conversation(&mut self, session_id: String, cx: &mut Context<Self>) {
+    fn load_conversation(&mut self, id: usize, session_id: String, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -952,30 +1066,22 @@ impl LynxbyApp {
                 })
                 .await;
 
-            this.update(cx, |app, cx| {
-                app.conversation_loaded(&session_id, result, cx)
-            })
-            .ok();
+            this.update(cx, |app, cx| app.conversation_loaded(id, result, cx))
+                .ok();
         })
         .detach();
     }
 
     fn conversation_loaded(
         &mut self,
-        session_id: &str,
+        id: usize,
         result: Result<Vec<StoredMessage>, Error>,
         cx: &mut Context<Self>,
     ) {
-        let Some(chat) = self.chat.as_mut() else {
+        let Some(blade) = self.blades.get_mut(&id) else {
             return;
         };
-
-        // The person may have gone back or started another chat while this
-        // was in flight; their newer choice wins.
-        if chat.session_id != session_id {
-            return;
-        }
-
+        let chat = &mut blade.chat;
         chat.loading = false;
 
         match result {
@@ -986,23 +1092,15 @@ impl LynxbyApp {
             Err(error) => chat.error = Some(error.to_string()),
         }
 
-        self.scroll.scroll_to_bottom();
+        blade.scroll.scroll_to_bottom();
         cx.notify();
     }
 
-    pub fn back_to_assistants(&mut self, cx: &mut Context<Self>) {
-        self.chat = None;
-        self.composer.clear();
-        self.screen = Screen::Assistants;
-        cx.notify();
-    }
-
-    pub fn new_chat(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
-            *chat = Chat::new(chat.assistant.clone());
+    pub fn new_chat(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(blade) = self.blades.get(&id) {
+            let next = self.push(Chat::new(blade.chat.assistant.clone()), cx);
+            self.focus_blade(next, window, cx);
         }
-        self.composer.clear();
-        cx.notify();
     }
 
     pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
@@ -1017,8 +1115,8 @@ impl LynxbyApp {
         cx.notify();
     }
 
-    pub fn toggle_tools(&mut self, turn: usize, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn toggle_tools(&mut self, id: usize, turn: usize, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             if !chat.tools_open.remove(&turn) {
                 chat.tools_open.insert(turn);
             }
@@ -1026,30 +1124,30 @@ impl LynxbyApp {
         cx.notify();
     }
 
-    pub fn intake_choose(&mut self, option: String, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn intake_choose(&mut self, id: usize, option: String, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             chat.answer_intake(Answer::Text(option));
         }
-        self.after_intake_step(cx);
+        self.after_intake_step(id, cx);
     }
 
-    pub fn intake_toggle(&mut self, option: String, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn intake_toggle(&mut self, id: usize, option: String, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             chat.toggle_choice(&option);
         }
         cx.notify();
     }
 
-    pub fn intake_agree(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn intake_agree(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             chat.agreed = !chat.agreed;
         }
         cx.notify();
     }
 
     /// Continue on a multiple-choice or consent question.
-    pub fn intake_continue(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn intake_continue(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             let kind = chat
                 .intake
                 .as_ref()
@@ -1064,43 +1162,52 @@ impl LynxbyApp {
 
             chat.answer_intake(answer);
         }
-        self.after_intake_step(cx);
+        self.after_intake_step(id, cx);
     }
 
-    pub fn intake_skip(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chat.as_mut() {
+    pub fn intake_skip(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) {
             chat.skip_intake();
         }
-        self.after_intake_step(cx);
+        self.after_intake_step(id, cx);
     }
 
-    pub fn intake_back(&mut self, cx: &mut Context<Self>) {
-        let previous = self.chat.as_mut().and_then(|chat| {
-            chat.back_intake();
-            let run = chat.intake.as_ref()?;
-            match run.current().and_then(|field| run.answer_of(&field.key)) {
-                Some(Answer::Text(text)) if chat.asking_text() => Some(text.clone()),
-                _ => None,
-            }
-        });
+    pub fn intake_back(&mut self, id: usize, cx: &mut Context<Self>) {
+        let previous = self
+            .blades
+            .get_mut(&id)
+            .map(|b| &mut b.chat)
+            .and_then(|chat| {
+                chat.back_intake();
+                let run = chat.intake.as_ref()?;
+                match run.current().and_then(|field| run.answer_of(&field.key)) {
+                    Some(Answer::Text(text)) if chat.asking_text() => Some(text.clone()),
+                    _ => None,
+                }
+            });
 
         // A typed answer comes back into the box, to be corrected.
-        self.composer.clear();
+        let Some(blade) = self.blades.get_mut(&id) else {
+            return;
+        };
+        blade.composer.clear();
         if let Some(text) = previous {
-            self.composer.insert(&text);
+            blade.composer.insert(&text);
         }
-        self.after_intake_step(cx);
+        self.after_intake_step(id, cx);
     }
 
-    fn after_intake_step(&mut self, cx: &mut Context<Self>) {
-        self.scroll.scroll_to_bottom();
+    fn after_intake_step(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(blade) = self.blades.get(&id) {
+            blade.scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
     /// Drafts a share of one answer and opens the draft in the browser, where
     /// the person chooses who may see it and publishes it.
-    pub fn share(&mut self, turn: usize, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat.as_mut() else {
+    pub fn share(&mut self, id: usize, turn: usize, cx: &mut Context<Self>) {
+        let Some(chat) = self.blades.get_mut(&id).map(|b| &mut b.chat) else {
             return;
         };
         let Some(message_id) = chat.turns.get(turn).and_then(|turn| turn.message_id) else {
@@ -1124,7 +1231,7 @@ impl LynxbyApp {
                 .await;
 
             this.update(cx, |app, cx| {
-                let note = match result {
+                let Some(blade)=app.blades.get_mut(&id) else{return}; let note = match result {
                     Ok(draft) => {
                         cx.open_url(&draft.confirm_url);
                         t("Open the draft in your browser to publish it. Nothing is reachable until you do.").to_string()
@@ -1135,9 +1242,7 @@ impl LynxbyApp {
                     ),
                 };
 
-                if let Some(chat) = app.chat.as_mut() {
-                    chat.note = Some(note);
-                }
+                blade.chat.note = Some(note);
                 cx.notify();
             })
             .ok();
@@ -1145,63 +1250,58 @@ impl LynxbyApp {
         .detach();
     }
 
-    pub fn send(&mut self, cx: &mut Context<Self>) {
+    pub fn send(&mut self, id: usize, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
 
-        if !self.demo && self.chat.as_ref().is_some_and(|chat| chat.streaming) {
+        let Some(blade) = self.blades.get_mut(&id) else {
+            return;
+        };
+        let chat = &mut blade.chat;
+        if chat.loading || chat.streaming || blade.confirming {
+            return;
+        }
+        if chat.asking() {
+            if chat.asking_text() {
+                let typed = blade.composer.text().trim().to_string();
+                if chat.answer_intake(Answer::Text(typed)) {
+                    blade.composer.clear();
+                }
+                blade.scroll.scroll_to_bottom();
+                cx.notify();
+            }
             return;
         }
 
-        if let Some(chat) = self.chat.as_mut() {
-            if chat.asking() {
-                if chat.asking_text() {
-                    let typed = self.composer.text().trim().to_string();
-                    if chat.answer_intake(Answer::Text(typed)) {
-                        self.composer.clear();
-                    }
-                    self.scroll.scroll_to_bottom();
-                    cx.notify();
-                }
-                return;
-            }
-        }
-
-        let message = self.composer.take();
+        let message = blade.composer.take();
         if message.is_empty() {
             return;
         }
 
         if self.demo {
-            if let Some(chat) = self.chat.as_mut() {
-                chat.intake_sent |= chat.intake_payload().is_some();
-                chat.begin(message);
-                chat.apply(StreamEvent::Delta {
-                    delta: "Sample answer: this build has no deployment behind it.".to_string(),
-                });
-                chat.finish(&Reply::default());
-            }
+            chat.intake_sent |= chat.intake_payload().is_some();
+            chat.begin(message);
+            chat.apply(StreamEvent::Delta {
+                delta: "Sample answer: this build has no deployment behind it.".to_string(),
+            });
+            chat.finish(&Reply::default());
 
-            self.scroll.scroll_to_bottom();
+            blade.scroll.scroll_to_bottom();
             cx.notify();
             return;
         }
 
-        let (Some(session), Some(chat)) = (self.session.clone(), self.chat.as_mut()) else {
+        let Some(session) = self.session.clone() else {
             return;
         };
-
-        if chat.streaming {
-            return;
-        }
 
         chat.begin(message.clone());
         let assistant_id = chat.assistant.id;
         let session_id = chat.session_id.clone();
         let intake = chat.intake_payload();
         chat.intake_sent |= intake.is_some();
-        self.scroll.scroll_to_bottom();
+        blade.scroll.scroll_to_bottom();
         cx.notify();
 
         let (sender, receiver) = async_channel::unbounded::<StreamItem>();
@@ -1227,7 +1327,7 @@ impl LynxbyApp {
         cx.spawn(async move |this, cx| {
             while let Ok(item) = receiver.recv().await {
                 let done = this
-                    .update(cx, |app, cx| app.on_stream(item, cx))
+                    .update(cx, |app, cx| app.on_stream(id, item, cx))
                     .unwrap_or(true);
 
                 if done {
@@ -1238,14 +1338,16 @@ impl LynxbyApp {
         .detach();
     }
 
-    fn on_stream(&mut self, item: StreamItem, cx: &mut Context<Self>) -> bool {
+    fn on_stream(&mut self, id: usize, item: StreamItem, cx: &mut Context<Self>) -> bool {
+        let Some(blade) = self.blades.get_mut(&id) else {
+            return true;
+        };
+        let chat = &mut blade.chat;
+        blade.scroll.scroll_to_bottom();
         match item {
             StreamItem::Event(event) => {
-                if let Some(chat) = self.chat.as_mut() {
-                    chat.apply(event);
-                }
+                chat.apply(event);
 
-                self.scroll.scroll_to_bottom();
                 cx.notify();
 
                 false
@@ -1253,9 +1355,7 @@ impl LynxbyApp {
             StreamItem::Finished(result) => {
                 match result {
                     Ok(reply) => {
-                        if let Some(chat) = self.chat.as_mut() {
-                            chat.finish(&reply);
-                        }
+                        chat.finish(&reply);
                     }
                     Err(error) if error.is_unauthorized() => {
                         self.sign_out(Some(Notice::Info(
@@ -1263,18 +1363,15 @@ impl LynxbyApp {
                         )));
                     }
                     Err(error) => {
-                        if let Some(chat) = self.chat.as_mut() {
-                            chat.fail(error.to_string());
-                            // A 422 is refused before anything is stored, so the
-                            // form's answers go again with the next attempt.
-                            if error.status() == Some(422) && chat.turns.len() == 1 {
-                                chat.intake_sent = false;
-                            }
+                        chat.fail(error.to_string());
+                        // A 422 is refused before anything is stored, so the
+                        // form's answers go again with the next attempt.
+                        if error.status() == Some(422) && chat.turns.len() == 1 {
+                            chat.intake_sent = false;
                         }
                     }
                 }
 
-                self.scroll.scroll_to_bottom();
                 cx.notify();
 
                 true
@@ -1286,7 +1383,13 @@ impl LynxbyApp {
     /// to the window, so Cmd+Q and Ctrl+C still work.
     ///
     /// shortcut: Latin text only; there is no IME or clipboard paste yet.
-    pub fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub fn on_key(&mut self, id: usize, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(blade) = self.blades.get_mut(&id) else {
+            return;
+        };
+        if blade.confirming {
+            return;
+        }
         let keystroke = &event.keystroke;
 
         if keystroke.modifiers.platform || keystroke.modifiers.control {
@@ -1294,13 +1397,13 @@ impl LynxbyApp {
         }
 
         match keystroke.key.as_str() {
-            "enter" if keystroke.modifiers.shift => self.composer.insert("\n"),
-            "enter" => self.send(cx),
-            "backspace" => self.composer.backspace(),
-            "space" => self.composer.insert(" "),
+            "enter" if keystroke.modifiers.shift => blade.composer.insert("\n"),
+            "enter" => self.send(id, cx),
+            "backspace" => blade.composer.backspace(),
+            "space" => blade.composer.insert(" "),
             _ => {
                 if let Some(character) = keystroke.key_char.as_deref() {
-                    self.composer.insert(character);
+                    blade.composer.insert(character);
                 }
             }
         }
@@ -1440,7 +1543,7 @@ pub fn version_line() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{passes, token_total, Chat, Notice, Turn};
+    use super::{passes, token_total, Chat, Composer, Notice, Turn};
     use lynxby_client::error::Error;
     use lynxby_client::intake::Answer;
     use lynxby_client::types::{
@@ -1463,6 +1566,20 @@ mod tests {
             completion_tokens: Some(171),
             ..Reply::default()
         }
+    }
+
+    #[test]
+    fn closing_checks_only_unfinished_work_in_that_chat() {
+        let mut chat = Chat::new(assistant());
+        let mut draft = Composer::default();
+        assert!(!chat.needs_confirmation(&draft));
+        draft.insert("Not sent");
+        assert!(chat.needs_confirmation(&draft));
+        draft.clear();
+        chat.begin("Hello".into());
+        assert!(chat.needs_confirmation(&draft));
+        chat.finish(&reply("Hi"));
+        assert!(!chat.needs_confirmation(&draft));
     }
 
     #[test]
